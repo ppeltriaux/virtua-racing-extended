@@ -60,12 +60,13 @@ def test_slice_quads_winding_and_height():
 
 
 def test_slice_quads_overlap_along_the_road():
-    """Consecutive Saturn slices leave 0.01-unit seams; each quad is stretched by OVERLAP at both ends to close them."""
+    """Consecutive Saturn slices leave 0.01-unit seams; each quad is stretched by OVERLAP at both ends to close them. (The
+    Phase 22j trial set OVERLAP to 0, as TARMAC_GROW, so the test checks the length only.)"""
     from vrtools.convert.collision import OVERLAP
     sat = _one_segment_course(((0, 0), (2, 0), (2, 1), (0, 1)))          # 2 across x 1 along (Saturn units)
     [q] = slice_quads(sat, height=lambda x, z: 30.0, margin=0)
     zs = [c[2] for c in q.corners]
-    assert max(zs) - min(zs) == pytest.approx(11.7 + 2 * OVERLAP) and OVERLAP >= 0.5
+    assert max(zs) - min(zs) == pytest.approx(11.7 + 2 * OVERLAP) and OVERLAP >= 0
 
 
 def test_mesh_height_samples_the_ground_mesh():
@@ -539,7 +540,9 @@ def test_ai_lines_run_on_tarmac_on_every_course(saturn_cue):
         assert coverage_gaps(quads, n_tarmac, cl) == [], (name, report)
         assert report["gaps"] == len(gaps) and report["grown"] + report["fillers"] >= (1 if gaps else 0)
     assert before["METROPOLIS"] > 0 and before["PACIFIC COAST"] > 0, before
-    assert any(g.point in (45, 46, 47) and g.lateral >= 6 for g in coverage_gaps(*[(c.quads, c.n_tarmac, cl) for c, _, cl, _ in [_all_course_collisions(saturn_cue)["METROPOLIS"]]][0]))
+    # the gap of car 7 is at points 50-51, laterals 8-10 (the lap's points moved since Phase 11: Phase 22l starts Metropolis
+    # at its START gate), so the pin takes points 48-52
+    assert any(48 <= g.point <= 52 and g.lateral >= 6 for g in coverage_gaps(*[(c.quads, c.n_tarmac, cl) for c, _, cl, _ in [_all_course_collisions(saturn_cue)["METROPOLIS"]]][0]))
 
 
 def test_fillers_stay_with_their_slice(saturn_cue):
@@ -2234,11 +2237,20 @@ def test_metropolis_upper_deck_takes_no_height_from_the_deck_below(saturn_cue, r
         lap = order_slices(sat, start_slice=pl.start_slice, direction=pl.direction, min_coverage=plan.min_coverage)
         hfn = arc_height(lap, road_profile(sat, lap), sat.segments, camber=plan.camber, ground=sat)
         col, _ = saturn_collision(sat, hfn, lap=lap, merge=True, cover=True)
-    # Pascal's stop (rec65), and the pit lane's mouth just past it (rec67: the car ran up quad 0xa4 to +0.4: the cut at
-    # the wall had moved a corner keeping its offset from the lower deck's height, 12.6 units, so it stood at +2.1)
-    for spot in ((314.7, -257.1), (332.5, -274.0), (336.3, -276.7), (339.7, -279.2)):
-        under = [q for q in col.quads[:col.n_tarmac] if _point_in_xz(q.corners, *spot)]
-        assert under and all(abs(c[1] - (-10.3)) < 2.0 for q in under for c in q.corners), (spot, [[round(c[1], 1) for c in q.corners] for q in under])
+    # Pascal's stop (rec65) and the pit lane's mouth were fixed spots, (314.7, -257.1) to (339.7, -279.2) at -10.3. On the
+    # current lap those spots are 85-114 units from the road, no two lap points (more than 30 apart on the lap) are within 30
+    # units, and no centreline point has two drawn road levels under it. So the check takes the places where the lap passes
+    # near itself, and a slice there must keep its own height. The list is empty now: if a lap passes over itself again, the
+    # second assert asks for a new look.
+    import math
+    from vrtools.convert.lap import centreline
+    cl = centreline(lap, spacing=10.0); n = len(cl)
+    near = [(p, q) for p in range(n) for q in range(p + 30, n) if min(q - p, n - q + p) > 30 and math.dist(cl[p], cl[q]) < 30]
+    for p, q in near:
+        for k in (p, q):
+            under = [t for t in col.quads[:col.n_tarmac] if _point_in_xz(t.corners, *cl[k])]
+            assert under and all(abs(c[1] - hfn(*cl[k])) < 2.0 for t in under for c in t.corners), (k, [[round(c[1], 1) for c in t.corners] for t in under])
+    assert near == [], near
 
 
 @pytest.mark.parametrize("name", ["DIABLO CANYON", "AMAZON FALLS", "PACIFIC COAST", "SURFERS OVAL", "METROPOLIS", "ALPINE", "SURFERS ROAD"])
