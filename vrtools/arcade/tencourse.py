@@ -1378,7 +1378,7 @@ def install_reverse(rs: RomSet, entry: CourseEntry10, rev: Reversed, at: int, ra
 def ten_course_set(rs: RomSet, converted: list[Converted], placeholder: Converted | None = None,
                    panels: bool = True, reverse: bool = True, crew: bool = True, originals_reverse: bool = True,
                    weather: bool = True, weather_tunes=None, menu: int = 10, magic: bytes | None = None,
-                   reserve_weather: bool = False, keep_names: bool = True) -> RomSet:
+                   reserve_weather: bool = False) -> RomSet:
     """The directory for the three originals followed by `converted` (in order); remaining entries up to ten
     repeat `placeholder` (or the last converted course) under the remaining Saturn names. With `panels`, every
     non-original entry gets a generated select panel (its course outline and name on the host's frame). With `reverse`
@@ -1399,8 +1399,7 @@ def ten_course_set(rs: RomSet, converted: list[Converted], placeholder: Converte
     False gives the set as before the weather feature, byte for byte; `weather_tunes` (a weather.tune.Tunes, the defaults when None)
     goes to it whole. Phase 90 (packs): `menu`, the entries on the wheel (a converted entry past it is `hidden`: it takes the panel
     and the picture of the entry it copies, and no reverse); `magic`, the battery RAM's magic (the pack's tag); `reserve_weather`,
-    the storm's bank-0 and program-ROM blocks kept out of the panels' and the pictures' reach (they are placed before it). `keep_names`:
-    `install_pictures`'s (pack 1 True, pack 2 False: the review of pull request 14)."""
+    the storm's bank-0 and program-ROM blocks kept out of the panels' and the pictures' reach (they are placed before it)."""
     from dataclasses import replace
     entries = [c.entry for c in converted]
     outlines = [c.centreline for c in converted]
@@ -1438,7 +1437,7 @@ def ten_course_set(rs: RomSet, converted: list[Converted], placeholder: Converte
     if panels and all(b is not None for b in bases):                # Phase 21: every entry's picture record
         for chars in range(PICTURE_CHARS, PICTURE_CHARS - PICTURE_FEWER - 1, -1):     # issue 7: one character less for each
             pictured, records = install_pictures(out, [entries[k].name for k in shown], [bases[k] for k in shown], exclude=held,
-                                                 max_chars=chars, keep_names=keep_names)   # picture until the annex fits past them (`annex_fits`)
+                                                 max_chars=chars)   # picture until the annex fits past them (`annex_fits`)
             if not keep_out or annex_fits(install_dirscreen_block(pictured), most, keep_out):
                 break
         else:
@@ -1495,14 +1494,13 @@ def install_far(rs: RomSet, c: Converted) -> tuple[RomSet, dict]:
     return out, report
 
 
-def install_pictures(rs: RomSet, names: list[str], bases: list, exclude=(), max_chars: int = PICTURE_CHARS,
-                     keep_names: bool = True) -> tuple[RomSet, list[int]]:
+def install_pictures(rs: RomSet, names: list[str], bases: list, exclude=(), max_chars: int = PICTURE_CHARS) -> tuple[RomSet, list[int]]:
     """Phase 21: the seven entries' pictures (`bases` lettered with `names`, quantised), the originals' maps and the ten
     picture records, placed in free runs of bank 0 and the program ROM (outside the directory's code area). Returns the
     new RomSet and the ten record addresses (the three originals first). `exclude` (Phase 90, pack 2): more (start, size) spans
     the pictures must not take (the storm's blocks, placed later). `max_chars` (issue 7): the most characters of an entry's
-    picture, 32 bytes each. `keep_names` (the review of pull request 14): the name's pixels go to `quantise` as its `keep`,
-    so the merge never draws a letter wrong (Pacific Coast's S). False: the merge as before (pack 2 stays as it was)."""
+    picture, 32 bytes each. The name's pixels go to `quantise` as its `keep`, so the merge never draws a
+    letter wrong (Pacific Coast's S in pack 1, the I of MOUNTAIN in pack 2)."""
     out = dataclasses.replace(rs)
     masks = letters(rs)
     runs = [list(r) for r in free_runs(rs, picture_exclusions() + list(exclude))]
@@ -1527,7 +1525,7 @@ def install_pictures(rs: RomSet, names: list[str], bases: list, exclude=(), max_
         records.append(original_record(out, art, at))
     for name, base in zip(names, bases):
         named = with_name(base, name, masks)       # the name's pixels stay as drawn (`quantise`'s keep, issue 7)
-        p = quantise(named, max_chars, keep=(named != base).any(2) if keep_names else None)
+        p = quantise(named, max_chars, keep=(named != base).any(2))
         size = len(picture_blob(p, 0)[0])
         holder = {}
         def blob_of(a, p=p):

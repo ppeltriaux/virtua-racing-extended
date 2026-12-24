@@ -182,7 +182,8 @@ C:\mame\mame.exe vr -rompath C:\vr-ps2-tracks -nvram_directory C:\vr-ps2-tracks\
   name.
 - `build-report.txt` starts with a line naming the set: a wheel of six entries and its battery RAM tag.
 - **The cars (new in v0.6)** are converted from the same disc during the build: a few minutes more on an Apple silicon
-  Mac. `--no-cars` builds the set without them and without CAR SELECT: that is v0.5's PS2 Tracks set, file for file. If the
+  Mac. `--no-cars` builds the set without them and without CAR SELECT: that is v0.5's PS2 Tracks set, file for file,
+  but for MOUNTAIN's picture on COURSE SELECT (one black pixel in its name is now white). If the
   build refuses a car while converting or installing it, it says why and names `--no-cars`; if it stops on an unexpected
   Python error instead, build with `--no-cars`.
 
