@@ -1,5 +1,5 @@
 """The PS2 Tracks set with and without the cars, at build level (no MAME): the tree's `--no-cars` build is the released v0.5 set
-member for member (cars stage 0's identity; the final fix wave moved it here from tests/test_cars_polyram.py, whose MAME-only
+member for member but for MOUNTAIN's select picture, whose name had a black pixel (issue 7; `with_our_mountain`) (cars stage 0's identity; the final fix wave moved it here from tests/test_cars_polyram.py, whose MAME-only
 fixture skipped it), and the normal build differs from the `--no-cars` build only inside what the cars install declares (the
 whole-branch review's M5): the blocks and sites of cars/layout.py's table (`layout.tables()`), CAR SELECT's two sites
 (`screen.sites`) and the places of the weather's code the driving rewrites in place (`driving.spans`); every other byte of every
@@ -7,8 +7,10 @@ member is v0.5's (no course byte, no wall, no contact point, nothing of the poly
 VR_V05_PS2_SET (skips without them; FAILS under VR_REQUIRE_REFERENCE_SETS=1)."""
 import dataclasses
 import os
+import struct
 import zipfile
 
+import numpy as np
 import pytest
 
 DISC = os.environ.get("VR_PS2_DISC")
@@ -37,11 +39,65 @@ def _members(folder) -> dict[str, dict[str, bytes]]:
     return out
 
 
+MOUNTAIN = 4                        # its entry on the PS2 set's wheel (after the originals and ISLAND)
+
+
+def _v60(rs, at: int, n: int) -> bytes:
+    """`n` bytes at a V60 address of a select picture: bank 0 of the data ROMs (0x100000-0x1fffff) or the program ROM."""
+    return rs.data[at - 0x100000:at - 0x100000 + n] if at < 0x200000 else rs.read_v60(at, n)
+
+
+def _picture(rs, entry: int) -> tuple[int, ...]:
+    """The nine words of the entry's select picture record (picture.PictureRecord)."""
+    from vrtools.arcade.directory import directory_layout
+    from vrtools.arcade.picture import RECORD_BYTES
+    at = int.from_bytes(_v60(rs, directory_layout()["pictures"] + 4 * entry, 4), "little")
+    return struct.unpack("<9I", _v60(rs, at, RECORD_BYTES))
+
+
+def with_our_mountain(ref, ours):
+    """`ref` (a released PS2 Tracks set) with the MOUNTAIN select picture of `ours`: up to v0.7.2 the merge of its tiles drew one
+    pixel of the name black, the top left one of the I (issue 7). Both sets hold the picture at the same place, in the same size."""
+    rec = _picture(ours, MOUNTAIN)
+    assert _picture(ref, MOUNTAIN) == rec
+    start, end = rec[0], rec[5] + 672                       # the characters, the palettes and the map (picture_blob)
+    region, base = ("program", 0x200000) if start >= 0x200000 else ("data", 0x100000)
+    x, y = getattr(ref, region), getattr(ours, region)
+    return dataclasses.replace(ref, **{region: x[:start - base] + y[start - base:end - base] + x[end - base:]})
+
+
+def test_the_select_pictures_draw_their_names_whole(sets):
+    """Issue 7: every pixel of the three PS2 courses' names on COURSE SELECT, letter and outline, has its own colour. Up to v0.7.2
+    the top left pixel of MOUNTAIN's I was black: the merge of similar tiles drew it with another tile."""
+    from vrtools.arcade.panel import char_pixels
+    from vrtools.arcade.romset import RomSet
+    from vrtools.arcade.tencourse import letters
+    from vrtools.convert.preview import with_name
+    rs = RomSet.from_zip(sets[1] / "vr.zip", verify=False)
+    wrong = {}
+    for entry, name in ((3, "ISLAND"), (4, "MOUNTAIN"), (5, "BELTWAY")):
+        chars_at, counts, normal, _, _, map_at, *_ = _picture(rs, entry)
+        first = [0, counts & 255, (counts & 255) + (counts >> 8 & 255)]              # each palette's first character
+        pal, tiles = struct.unpack("<48H", _v60(rs, normal, 96)), struct.unpack("<336H", _v60(rs, map_at, 672))
+        on_black, on_white = (with_name(np.full((168, 128, 3), v, np.uint8), name, letters(rs)).astype(int) for v in (0, 255))
+        for y, x in zip(*np.nonzero((on_black == on_white).all(2))):                 # the pixels that the name draws
+            local = tiles[y // 8 * 16 + x // 8]
+            px = char_pixels(_v60(rs, chars_at + 32 * (first[local >> 7] + (local & 127)), 32))[y % 8][x % 8]
+            w = pal[16 * (local >> 7) + px]
+            if sum(abs((w >> 5 * c & 31) * 8 - on_black[y, x, c]) for c in range(3)) > 150:
+                wrong.setdefault(name, []).append((int(y), int(x)))
+    assert wrong == {}, ("name pixels in another colour, (row, column)", wrong)
+
+
 def test_cars_false_is_v05_member_for_member(sets):
     """The tree's pack 2 built with `cars=False` is the v0.5 PS2 Tracks set (VR_V05_PS2_SET), member for member: every member
-    of vr.zip and the two extra zips the same bytes."""
+    of vr.zip and the two extra zips the same bytes, MOUNTAIN's select picture apart (`with_our_mountain`)."""
     from tests.reference_sets import reference_set
-    ours, ref = _members(sets[1]), _members(reference_set("VR_V05_PS2_SET"))
+    from vrtools.arcade.romset import RomSet
+    ref_dir = reference_set("VR_V05_PS2_SET")
+    ours, ref = _members(sets[1]), _members(ref_dir)
+    files = with_our_mountain(*(RomSet.from_zip(d / "vr.zip", verify=False) for d in (ref_dir, sets[1]))).to_files()
+    ref["vr.zip"] = {m: files.get(m.split("/")[-1], data) for m, data in ref["vr.zip"].items()}
     assert sorted(ours) == sorted(ref)
     for name in ours:
         assert sorted(ours[name]) == sorted(ref[name]), (name, sorted(ours[name]), sorted(ref[name]))

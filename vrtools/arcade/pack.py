@@ -218,8 +218,7 @@ def pack_set(rs, converted, pack: Pack, weather: bool = True, tunes=None, cars: 
         raise PackError(f"{pack.name}: a fixed car (--car) needs pack 2 with the cars on")
     wtunes = pack_tunes(pack, tunes)
     out = T.ten_course_set(rs, converted, weather=weather, weather_tunes=wtunes, menu=pack.menu,
-                           magic=pack.magic, reserve_weather=pack.reserve_weather,
-                           keep_names=pack.name != PS2.name)   # issue 7's name rule for pack 1 only: pack 2 stays v0.7.1's
+                           magic=pack.magic, reserve_weather=pack.reserve_weather)
     if pack.name != PS2.name or not cars:
         return out
     if arcade_cars is None:

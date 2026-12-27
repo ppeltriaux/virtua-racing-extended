@@ -304,14 +304,3 @@ def test_the_ps2_courses_set_reports_a_conversion_or_reader_error_as_a_problem(t
     monkeypatch.setattr(P, "build_pack", fail)
     assert cli.build_pack_set(tmp_path, None, tmp_path / "o", "ps2", tmp_path / "ps2.cue") == 2
     assert f"build failed: {exc}" in capsys.readouterr().out
-
-
-def test_only_pack_1_keeps_the_names_whole(monkeypatch):
-    """The review of pull request 14: issue 7's name rule (`quantise`'s keep) is pack 1's alone, so pack 2's pictures stay as
-    v0.7.1 made them (the PS2 Tracks set must not move). `pack_set` gives `ten_course_set` keep_names for pack 1 only."""
-    from vrtools.arcade import pack, tencourse
-    seen = {}
-    monkeypatch.setattr(tencourse, "ten_course_set", lambda rs, converted, **kw: seen.setdefault(kw["menu"], kw["keep_names"]))
-    pack.pack_set(None, [], pack.SATURN)
-    pack.pack_set(None, [], pack.PS2, cars=False)
-    assert seen == {pack.SATURN.menu: True, pack.PS2.menu: False}

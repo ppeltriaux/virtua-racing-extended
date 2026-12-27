@@ -5,7 +5,7 @@ import os
 
 from tests.pack_sets import built
 from tests.reference_sets import reference_set, required_ps2_disc, required_romset_zip
-from tests.test_cars_sets_build import _members
+from tests.test_cars_sets_build import _members, with_our_mountain
 
 DISC = os.environ.get("VR_PS2_DISC")
 # The cars layer's declared places the linked car colours (docs/superpowers/plans/2026-12-06-linked-car-colours.md) changed in every
@@ -24,7 +24,7 @@ def test_no_link_is_v061_but_inside_the_cars_layer(tmp_path_factory, record_prop
     every member outside the ROM set's regions and every member of the two extra zips the same bytes; in every region of the ROM set
     (program, boot, data, polygons and the rest) every byte that differs lies inside a block or site the cars install declares
     (tests/test_cars_sets_build.py's `_declared`, read on the --no-cars build as there), and the places that differ are exactly those
-    the colours changed (LINKED_COLOURS_PLACES)."""
+    the colours changed (LINKED_COLOURS_PLACES). MOUNTAIN's select picture is compared apart (`with_our_mountain`)."""
     import dataclasses
 
     from tests.test_cars_sets_build import _declared, _runs
@@ -35,6 +35,7 @@ def test_no_link_is_v061_but_inside_the_cars_layer(tmp_path_factory, record_prop
     ours, ref = _members(nolink), _members(ref_dir)                     # {zip: {member: bytes}}
     assert sorted(ours) == sorted(ref)
     a, b = RomSet.from_zip(ref_dir / "vr.zip", verify=False), RomSet.from_zip(nolink / "vr.zip", verify=False)
+    a = with_our_mountain(a, b)                                          # issue 7: the I of its name had a black pixel
     regions = set(a.to_files())
     for name in ours:
         assert sorted(ours[name]) == sorted(ref[name]), (name, sorted(ours[name]), sorted(ref[name]))
