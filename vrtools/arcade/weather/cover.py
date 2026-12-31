@@ -44,7 +44,8 @@ A PASS (the carrier's SHOW state)
         random sight line through the part of the end opening the screen shows (WIN) taken a random factor 1..kmax along it (kmax
         where the line meets the corridor's wall, the road or D); drawn whole when wholly inside the opening (or wholly deeper than
         the end structure, KCOV, and clear of the corridor walls), else drop by drop (single-drop objects, each drop tested against
-        the opening and the walls); a loop breaker hides a cluster the rain brings back more than CLCALLS_MAX times in a pass.
+        the opening and the walls; deeper than the end structure, against the walls and the opening's heights only); a loop
+        breaker hides a cluster the rain brings back more than CLCALLS_MAX times in a pass.
   release: under_cover and the mode back to 0 (nothing outside the storm's RAM is changed).
 
 ROOF_U0 (a finding, reported). Spike 68's code meant the pits roof's curtain to lie along the sight lines, u = -u0 (k - 1) beyond
@@ -115,8 +116,10 @@ CL_OBJ, CL_TILT, CL_LANDED, CL_SHAPE = 12, 16, 24, 28       # the rain's cluster
                                                             # landed, shape x NDROP x 8
 PD_CX, PD_CY, PD_HX, PD_HY = 0, 4, 8, 12                    # a single drop's entry of the drop table: centre, half width, half height
 NDROP, NSHAPE = 5, 8
-STATE = ("MODE INBOX MOUTH NNEAR HIDDEN PLACED CX CY CZ CURDRAWN LASTMODE FRESH G0M TM SILF LASTCL CLCALLS PDL PDS PDH PDE KCOV "
-         "PDMODE PDCOUNT WALK NOSPLASH G0C TC NFRAMES LATE").split()
+STATE = ("MODE INBOX MOUTH NNEAR HIDDEN PLACED CX CY CZ CURDRAWN LASTMODE FRESH G0M TM SILF LASTCL CLCALLS PDSET KCOV "
+         "PDMODE PDCOUNT WALK NOSPLASH G0C TC NFRAMES LATE PDK3 PDAS PDBS PDLO PDHI").split()
+STATE += [f"PD{q}{n}" for q in "TBLR" for n in ("WX", "WZ", "BE", "AB", "K", "A", "C")]   # `pd`: the opening's four planes
+PLANE = 28                              # bytes of one plane's words
 NEARL, PL, FR = 4 * len(STATE), 4 * len(STATE) + 4 * NNEAR_MAX, 4 * len(STATE) + 4 * NNEAR_MAX + 16
 STATE_BYTES = FR + 60                   # FR: U(3) u0 S(3) s0 H(3) h0 Mc(3)
 
@@ -193,6 +196,7 @@ class Cover:
         from vrtools.arcade.weather import rain
         self.lay, self.k, self.t, self.twin, self.fault = lay, k, tune, twin, fault
         self.c = {n: cell(lay, n) for n in STATE + ["NEARL", "PL", "FR"]}
+        self.pdb = self.c["PDK3"] + 124                  # `pd`'s base: its words and FR all within -128..127 of it
         self.UC = lay.cell("cover", "under_cover")
         self.CST = lay.cell("cover", "cst")
         self.T = lay.data_at("cover", "table")
@@ -447,6 +451,7 @@ class Cover:
         b.emit("cmp.w imm,reg", 0, "r0")
         b.branch("be", "f_ncl")
         b.emit("mov.w imm,abs", 1, c["NOSPLASH"])
+        b.emit("mov.w imm,abs", 0, c["PDSET"])           # the opening's planes are not yet set this pass (`pd`)
         fop(b, "movf.s", A(c["G0M"]), "r0")
         fop(b, "addf.s", ("f", 0.3), "r0")               # the drops land 0.3 above the mouth's road (none sunk at the opening)
         b.emit("mov.w reg,abs", "r0", c["G0M"])
@@ -852,9 +857,6 @@ class Cover:
         fop(b, "subf.s", "r18", "r20")
         fop(b, "mulf.s", "r17", "r20")
         fop(b, "addf.s", "r18", "r20")                   # h*
-        b.emit("mov.w reg,abs", "r17", c["PDL"])
-        b.emit("mov.w reg,abs", "r19", c["PDS"])
-        b.emit("mov.w reg,abs", "r20", c["PDH"])
         fop(b, "mulf.s", ("f", KM), "r17")               # the cluster's spread at the opening
         b.emit("mov.w reg,reg", "r17", "r11")            # v0.4.1: its height spread at the opening, the rain's streaks this
         fop(b, "mulf.s", A(self.R["LEANK"]), "r11")      # pass (LEANK: 1 at rest; R11, g, is set again before the rain uses it)
@@ -874,8 +876,8 @@ class Cover:
         fop(b, "negf.s", "r4", "r4")
         fop(b, "cmpf.s", "r4", "r20")                    # wholly under the road at the opening
         b.branch("blt", "s_hide2")
-        # every drop deeper than the end structure (KCOV): the sort clips it at the opening's edges; only the corridor's walls beyond
-        # the end (long quads keyed by their far end) need care
+        # every drop deeper than the end structure (KCOV): the sort clips it at the opening's side edges; the corridor's walls beyond
+        # the end (long quads keyed by their far end) and the heights (the road and the roof slab) need care
         b.emit("mov.w reg,reg", "r3", "r0")
         fop(b, "subf.s", ("f", KDEPTH), "r0")
         fop(b, "movf.s", A(self.R["LEANT"]), "r4")       # v0.4.1: the leaning streaks reach nearer by the cluster's spread x LEANT
@@ -902,6 +904,17 @@ class Cover:
         fop(b, "addf.s", ("f", 0.1), "r18")              # the half spread
         fop(b, "cmpf.s", "r18", "r0")
         b.branch("blt", "s_drops")                       # too near a wall for the whole cluster: drop by drop (walls only)
+        # The heights of s_edges too. A cluster keeps falling until the rain relaunches it; below the
+        # road the camera looks down at it, so it is deeper than every corner of the end structure (KCOV) and took this path.
+        # The road and the roof slab are a few huge polygons the sort cannot be trusted with: drops below the opening's road
+        # (down to y -14.8 at z 222.4, the road -10.45) and over its top were drawn (unit part A: Metropolis reverse 772 px).
+        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_H, "r9", "r4")
+        fop(b, "subf.s", "r11", "r4")
+        fop(b, "subf.s", ("f", HM_SIL), "r4")
+        fop(b, "cmpf.s", "r4", "r20")
+        b.branch("bgt", "s_drops")
+        fop(b, "cmpf.s", ("f", 0.3), "r20")              # its centre above the road at the opening
+        b.branch("blt", "s_drops")
         b.branch("br", "s_whole")
         b.label("s_edges")                              # wholly inside the opening (and clear of the corridor walls): one object
         b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_SMIN, "r9", "r4")
@@ -1051,107 +1064,99 @@ class Cover:
 
     def pd(self, b: Block) -> None:
         """PD57: a pits-roof curtain cluster on an edge, drawn drop by drop. In R1-R3 (the cluster), R4 (slant x g), R11 (g), R5 (the
-        list), R6 (the cluster); PDL/PDS/PDH its lam, s*, h*. A drop j at (cx, cy) in the cluster is d = cx (g, 0, tilt) + cy (slant
-        g K, g K, g T) in view space (v0.4.1: the rain's leaning y column this pass, K / T its LEANK / LEANT: (slant g, g, 0) at rest);
-        its lateral and height in the mouth's frame move by t = S.d, th = H.d, its crossing by lam t, lam th; its half height in the
-        margins is hy K (the streak's length this pass; its lean in depth is not tested: the crossing is the centre's). Drawn as the
-        rain draws a cluster: the leaning matrix and the colour set of the cluster's band (the rain's PN / PM / PF by CUTA / CUTB).
-        Each drop a unit (the guard before it). Keeps R1-R7 R10 R11; uses R0 R8 R9 R12-R20."""
+        list), R6 (the cluster), R8 (its curtain state), R9 (the mouth). A drop j at (cx, cy) in the cluster is d = cx (g, 0, tilt) +
+        cy g (SLV K, K, T) in view space (v0.4.1: the rain's leaning y column this pass, K / T its LEANK / LEANT); in the mouth's
+        frame it moves by U.d, S.d, H.d. Each end of its streak (cy +- hy) must cross the end plane inside the opening, on its own:
+        the lean in depth is large at speed (the low drops of a cluster on the plane were 17 units inside the corridor, and the
+        centre's crossing put them inside the opening: Metropolis reverse, frames 5286-5305). The streak is straight, so both ends
+        inside the opening keep all of it there.
+
+        No division for a drop. The sight lines through one edge of the opening are a plane through the camera: an end at (u, h)
+        crosses under the slab when h - h0 <= a (u - u0), a = (H - HM_SIL - h0) / -u0; so for the road and the two sides. The
+        cluster lies on the end plane (u = ROOF_U0 = 0), so each is A cx + B cy + |B| hy <= C, where B depends on the pass only
+        (`pd_pass`: the first cluster of a pass sets the planes) and A, C on the cluster, all of them divided by g. An end at the
+        camera or behind it fails the slab's test or the road's (the slab is above the road). Drawn as the rain draws a cluster: the
+        leaning matrix and the colour set of the cluster's band (the rain's PN / PM / PF by CUTA / CUTB). Each drop a unit (the guard
+        before it). Keeps R1-R7 R10 R11; uses R0 R8 R9 R12-R20."""
         c, k = self.c, self.k
         fr = c["FR"]
+
+        def W(addr):
+            return D(addr - self.pdb, "r17")
         b.label("pd")
-        self._cst(b)
-        for ax, bx_, base in (("r14", "r15", fr + 16), ("r16", "r17", fr + 32)):   # As = g Sx + tilt Sz, Bs = K (sg Sx + g Sy) + g T Sz
-            b.emit("mov.w reg,reg", "r11", ax)
-            fop(b, "mulf.s", A(base), ax)
-            fop(b, "movf.s", D(CL_TILT, "r6"), "r12")
-            fop(b, "mulf.s", A(base + 8), "r12")
-            fop(b, "addf.s", "r12", ax)
-            b.emit("mov.w reg,reg", "r4", bx_)
-            fop(b, "mulf.s", A(base), bx_)
-            b.emit("mov.w reg,reg", "r11", "r12")
-            fop(b, "mulf.s", A(base + 4), "r12")
-            fop(b, "addf.s", "r12", bx_)
-            fop(b, "mulf.s", A(self.R["LEANK"]), bx_)
-            b.emit("mov.w reg,reg", "r11", "r12")
-            fop(b, "mulf.s", A(self.R["LEANT"]), "r12")
-            fop(b, "mulf.s", A(base + 8), "r12")
-            fop(b, "addf.s", "r12", bx_)
+        b.emit("cmp.w imm,abs", 0, c["PDSET"])
+        b.branch("bne", "pd_set")
+        b.emit("jsr abs", self._pd_pass_label)
+        emit_guard_time(b, "pd_done")                   # the planes a unit of their own
+        b.label("pd_set")
+        b.emit("mov.w imm,reg", self.pdb, "r17")         # the words of `pd` and FR by short displacements
+        fop(b, "movf.s", ("f", 1.0), "r18")
+        fop(b, "divf.s", "r11", "r18")                   # 1 / g
+        fop(b, "movf.s", D(CL_TILT, "r6"), "r19")
+        fop(b, "mulf.s", "r18", "r19")                   # tilt / g
+        fop(b, "movf.s", D(CST_S, "r8"), "r15")
+        fop(b, "movf.s", D(CST_H, "r8"), "r16")
+        for wx, wz, dst in [(fr + 16, fr + 24, "PDAS")] + [(c[f"PD{q}WX"], c[f"PD{q}WZ"], f"PD{q}A") for q in "TBLR"]:
+            b.emit("mov.w reg,reg", "r19", "r12")        # A = W.x + tilt / g W.z
+            fop(b, "mulf.s", W(wz), "r12")
+            fop(b, "addf.s", W(wx), "r12")
+            b.emit("mov.w reg,disp[reg]", "r12", c[dst] - self.pdb, "r17")
+        for edge, at, dst in ((D(cover_geom.MOUTH_PMIN, "r9"), "r15", "PDLO"), (D(cover_geom.MOUTH_PMAX, "r9"), "r15", "PDHI"),
+                              (W(c["PDTK"]), "r16", "PDTC"), (W(c["PDBK"]), "r16", "PDBC"),
+                              (W(c["PDLK"]), "r15", "PDLC"), (W(c["PDRK"]), "r15", "PDRC")):
+            fop(b, "movf.s", edge, "r12")                # C = (the edge - the cluster's place) / g
+            if dst in ("PDLO", "PDHI"):
+                fop(b, "addf.s" if dst == "PDLO" else "subf.s", ("f", 0.05), "r12")
+            fop(b, "subf.s", at, "r12")
+            fop(b, "mulf.s", "r18", "r12")
+            b.emit("mov.w reg,disp[reg]", "r12", c[dst] - self.pdb, "r17")
         b.emit("mov.w disp[reg],reg", CL_LANDED, "r6", "r13")   # j from the landed count
+        b.emit("mov.w disp[reg],reg", CL_SHAPE, "r6", "r9")
+        b.emit("shl.w imm,reg", 1, "r9")                 # shape x 5 x 16
+        b.emit("mov.w reg,reg", "r13", "r0")
+        b.emit("shl.w imm,reg", 4, "r0")
+        b.emit("add.w reg,reg", "r0", "r9")
+        b.emit("add.w imm,reg", self.PDT, "r9")          # the drop's entry: cx cy hx hy
         b.label("pd_loop")
         b.emit("cmp.w imm,reg", NDROP, "r13")
         b.branch("bge", "pd_done")
         b.emit("cmp.w imm,abs", PDMAX, c["PDCOUNT"])
         b.branch("bge", "pd_done")
         emit_guard_time(b, "pd_done")                   # each drop a unit
-        b.emit("mov.w reg,reg", "r13", "r0")
-        b.emit("shl.w imm,reg", 4, "r0")
-        b.emit("mov.w disp[reg],reg", CL_SHAPE, "r6", "r9")
-        b.emit("shl.w imm,reg", 1, "r9")                 # shape x 5 x 16
-        b.emit("add.w reg,reg", "r9", "r0")
-        b.emit("add.w imm,reg", self.PDT, "r0")          # the drop's entry: cx cy hx hy
-        b.emit("mov.w abs,reg", c["MOUTH"], "r9")
-        b.emit("mov.w reg,abs", "r0", c["PDE"])
-        fop(b, "movf.s", D(PD_CY, "r0"), "r19")              # cy
-        fop(b, "movf.s", D(PD_CX, "r0"), "r18")              # cx
-        b.emit("mov.w reg,reg", "r18", "r20")
-        fop(b, "mulf.s", "r14", "r20")
-        b.emit("mov.w reg,reg", "r19", "r12")
-        fop(b, "mulf.s", "r15", "r12")
-        fop(b, "addf.s", "r12", "r20")                   # t = As cx + Bs cy
-        fop(b, "mulf.s", "r16", "r18")
-        fop(b, "mulf.s", "r17", "r19")
-        fop(b, "addf.s", "r19", "r18")                   # th = Ah cx + Bh cy
-        fop(b, "movf.s", D(CST_S, "r8"), "r19")
-        fop(b, "addf.s", "r20", "r19")                   # s_j, clear of the corridor walls by its half width
-        b.emit("mov.w abs,reg", c["PDE"], "r0")
-        fop(b, "movf.s", D(PD_HY, "r0"), "r12")
-        fop(b, "mulf.s", A(self.R["LEANK"]), "r12")
-        fop(b, "mulf.s", ("f", SMAX), "r12")
-        fop(b, "addf.s", D(PD_HX, "r0"), "r12")
-        fop(b, "mulf.s", "r11", "r12")                   # g (hx + 0.3 hy K)
-        fop(b, "addf.s", ("f", 0.05), "r12")
-        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_PMIN, "r9", "r0")
-        fop(b, "addf.s", "r12", "r0")
-        fop(b, "cmpf.s", "r0", "r19")
-        b.branch("blt", "pd_next")
-        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_PMAX, "r9", "r0")
-        fop(b, "subf.s", "r12", "r0")
-        fop(b, "cmpf.s", "r0", "r19")
+        fop(b, "movf.s", D(PD_CX, "r9"), "r18")
+        fop(b, "movf.s", D(PD_CY, "r9"), "r19")
+        fop(b, "movf.s", D(PD_HY, "r9"), "r20")
+
+        def across(q_a, q_b):                            # R12 = A cx + B cy
+            b.emit("mov.w reg,reg", "r18", "r12")
+            fop(b, "mulf.s", W(c[q_a]), "r12")
+            b.emit("mov.w reg,reg", "r19", "r0")
+            fop(b, "mulf.s", W(c[q_b]), "r0")
+            fop(b, "addf.s", "r0", "r12")
+        across("PDAS", "PDBS")                          # clear of the corridor walls by its half width hx + 0.3 hy K
+        b.emit("mov.w reg,reg", "r20", "r0")
+        fop(b, "mulf.s", W(c["PDK3"]), "r0")
+        fop(b, "addf.s", D(PD_HX, "r9"), "r0")
+        fop(b, "addf.s", "r0", "r12")
+        fop(b, "cmpf.s", W(c["PDHI"]), "r12")
         b.branch("bgt", "pd_next")
-        b.emit("cmp.w imm,abs", 0, c["PDMODE"])          # its crossing inside the opening by a drop's size (not when the sort clips)
-        b.branch("bne", "pd_draw")
-        fop(b, "movf.s", A(c["PDL"]), "r12")
-        fop(b, "mulf.s", "r12", "r20")
-        fop(b, "addf.s", A(c["PDS"]), "r20")             # s*_j
-        fop(b, "mulf.s", "r12", "r18")
-        fop(b, "addf.s", A(c["PDH"]), "r18")             # h*_j
-        fop(b, "mulf.s", "r11", "r12")                   # lam g
-        b.emit("mov.w abs,reg", c["PDE"], "r0")
-        fop(b, "movf.s", D(PD_HY, "r0"), "r19")
-        fop(b, "mulf.s", A(self.R["LEANK"]), "r19")
-        fop(b, "mulf.s", ("f", SMAX), "r19")
-        fop(b, "addf.s", D(PD_HX, "r0"), "r19")
-        fop(b, "mulf.s", "r12", "r19")
-        fop(b, "addf.s", ("f", SM_SIL), "r19")           # the lateral margin
-        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_SMIN, "r9", "r0")
-        fop(b, "addf.s", "r19", "r0")
-        fop(b, "cmpf.s", "r0", "r20")
+        fop(b, "subf.s", "r0", "r12")
+        fop(b, "subf.s", "r0", "r12")
+        fop(b, "cmpf.s", W(c["PDLO"]), "r12")
         b.branch("blt", "pd_next")
-        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_SMAX, "r9", "r0")
-        fop(b, "subf.s", "r19", "r0")
-        fop(b, "cmpf.s", "r0", "r20")
-        b.branch("bgt", "pd_next")
-        b.emit("mov.w abs,reg", c["PDE"], "r0")
-        fop(b, "mulf.s", D(PD_HY, "r0"), "r12")
-        fop(b, "mulf.s", A(self.R["LEANK"]), "r12")
-        fop(b, "addf.s", ("f", HM_SIL), "r12")           # the vertical margin: lam g hy K
-        b.emit("mov.w disp[reg],reg", cover_geom.MOUTH_H, "r9", "r0")
-        fop(b, "subf.s", "r12", "r0")
-        fop(b, "cmpf.s", "r0", "r18")
-        b.branch("bgt", "pd_next")
-        fop(b, "cmpf.s", "r12", "r18")                   # its bottom above the road at the opening
-        b.branch("blt", "pd_next")
+        for q in "TBLR":                                # both ends under the slab, over the road; between the sides
+            if q == "L":
+                b.emit("cmp.w imm,abs", 0, c["PDMODE"])  # when the sort clips at the side edges (PDMODE 1): the heights only
+                b.branch("bne", "pd_draw")
+            up = q in "TR"
+            across(f"PD{q}A", f"PD{q}BE")
+            b.emit("mov.w reg,reg", "r20", "r0")
+            fop(b, "mulf.s", W(c[f"PD{q}AB"]), "r0")
+            fop(b, "addf.s" if up else "subf.s", "r0", "r12")
+            if q in "LR":
+                fop(b, "addf.s" if up else "subf.s", D(PD_HX, "r9"), "r12")
+            fop(b, "cmpf.s", W(c[f"PD{q}C"]), "r12")
+            b.branch("bgt" if up else "blt", "pd_next")
         b.label("pd_draw")
         b.emit("mov.w abs,reg", REC_COUNT, "r0")         # the records budget (guard_records' test inline)
         b.emit("add.w imm,reg", k["sd_records"], "r0")
@@ -1192,21 +1197,85 @@ class Cover:
         b.emit("mov.w abs,disp[reg]", BUDGET, 64, "r5")
         b.emit("add.w imm,reg", 68, "r5")
         b.label("pd_next")
+        b.emit("add.w imm,reg", 16, "r9")
         b.emit("add.w imm,reg", 1, "r13")
         b.branch("br", "pd_loop")
         b.label("pd_done")
         b.emit("rsr")
 
+    def pd_pass(self, b: Block) -> None:
+        """The part of `pd` that is the same for every cluster of a pass (its first cluster calls it): for each edge of the opening
+        (T the slab, B the road, L / R the sides) the plane through the camera: a = (edge - v0) / -u0, W = V - a U (V = H for T and
+        B, S for L and R), BE = (K SLV, K, T) . W, AB = |BE|, K = the edge; and the corridor walls' BS = (K SLV, K, T) . S,
+        K3 = SMAX K. In R9 (the mouth); keeps R1-R11; uses R0 R12-R20."""
+        c = self.c
+        fr = c["FR"]
+
+        def W(addr):
+            return D(addr - self.pdb, "r13")
+
+        def put(reg, addr):
+            b.emit("mov.w reg,disp[reg]", reg, addr - self.pdb, "r13")
+        b.label("pd_pass")
+        b.emit("mov.w imm,abs", 1, c["PDSET"])
+        b.emit("mov.w imm,reg", self.pdb, "r13")
+        fop(b, "movf.s", A(self.R["LEANK"]), "r20")      # the leaning y column over g: (K SLV, K, T) = R19 R20 LEANT
+        b.emit("mov.w reg,reg", "r20", "r19")
+        fop(b, "mulf.s", A(self.SLV), "r19")
+        b.emit("mov.w reg,reg", "r20", "r0")
+        fop(b, "mulf.s", ("f", SMAX), "r0")
+        put("r0", c["PDK3"])
+        self.vec(b, (W(fr + 16), W(fr + 20), W(fr + 24)), ("r19", "r20", A(self.R["LEANT"])), "r0", "r12")
+        put("r0", c["PDBS"])
+        for q, edge, sm in (("T", cover_geom.MOUTH_H, -HM_SIL), ("B", None, HM_SIL), ("L", cover_geom.MOUTH_SMIN, SM_SIL),
+                            ("R", cover_geom.MOUTH_SMAX, -SM_SIL)):
+            fop(b, "movf.s", ("f", sm), "r0")
+            if edge is not None:
+                fop(b, "addf.s", D(edge, "r9"), "r0")
+            put("r0", c[f"PD{q}K"])
+        fop(b, "movf.s", ("f", -1.0), "r18")
+        fop(b, "divf.s", W(fr + 12), "r18")              # 1 / -u0
+        b.emit("mov.w imm,reg", c["PDTWX"], "r14")       # R14 the plane's words, R15 its V
+        b.emit("mov.w imm,reg", fr + 32, "r15")
+        at = {n: c[f"PDT{n}"] - c["PDTWX"] for n in ("WX", "WZ", "BE", "AB", "K")}
+        b.label("pdp_loop")
+        fop(b, "movf.s", D(at["K"], "r14"), "r17")
+        fop(b, "subf.s", D(12, "r15"), "r17")
+        fop(b, "mulf.s", "r18", "r17")                   # a
+        fop(b, "movf.s", ("f", 0.0), "r16")
+        for o, coef, word in ((0, "r19", "WX"), (4, "r20", None), (8, A(self.R["LEANT"]), "WZ")):
+            fop(b, "movf.s", W(fr + o), "r0")
+            fop(b, "mulf.s", "r17", "r0")
+            fop(b, "movf.s", D(o, "r15"), "r12")
+            fop(b, "subf.s", "r0", "r12")                # W = V - a U
+            if word:
+                b.emit("mov.w reg,disp[reg]", "r12", at[word], "r14")
+            fop(b, "mulf.s", coef, "r12")
+            fop(b, "addf.s", "r12", "r16")
+        b.emit("mov.w reg,disp[reg]", "r16", at["BE"], "r14")
+        fop(b, "cmpf.s", ("f", 0.0), "r16")
+        b.branch("bge", "pdp_abs")
+        fop(b, "negf.s", "r16", "r16")
+        b.label("pdp_abs")
+        b.emit("mov.w reg,disp[reg]", "r16", at["AB"], "r14")
+        b.emit("add.w imm,reg", PLANE, "r14")
+        b.emit("cmp.w imm,reg", c["PDLWX"], "r14")       # the slab and the road along H, then the sides along S
+        b.branch("blt", "pdp_loop")
+        b.emit("mov.w imm,reg", fr + 16, "r15")
+        b.emit("cmp.w imm,reg", c["PDRC"], "r14")
+        b.branch("blt", "pdp_loop")
+        b.emit("rsr")
+
     # ================================================================================================================ the block
     def block(self) -> Block:
         c = self.c
-        self._win_label, self._pd_label = 0xFFFFFFF0, 0xFFFFFFF0
-        for _ in range(4):                              # win and pd are called before they are emitted: settle their addresses
+        self._win_label = self._pd_label = self._pd_pass_label = 0xFFFFFFF0
+        for _ in range(4):                              # win, pd and pd_pass are called before they are emitted: settle them
             b = self._block()
-            got = (b.addr("win"), b.addr("pd"))
-            if got == (self._win_label, self._pd_label):
+            got = (b.addr("win"), b.addr("pd"), b.addr("pd_pass"))
+            if got == (self._win_label, self._pd_label, self._pd_pass_label):
                 return b
-            self._win_label, self._pd_label = got
+            self._win_label, self._pd_label, self._pd_pass_label = got
         raise PatchError("the cover's code did not settle")
 
     def _block(self) -> Block:
@@ -1216,6 +1285,7 @@ class Cover:
         self.cluster(b)
         self.win(b)
         self.pd(b)
+        self.pd_pass(b)
         b.label("release")
         b.emit("mov.b imm,abs", 0, self.UC)
         b.emit("mov.w imm,abs", 0, c["MODE"])
